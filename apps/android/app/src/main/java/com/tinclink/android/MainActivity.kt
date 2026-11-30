@@ -285,7 +285,7 @@ class MainActivity : Activity() {
                 loginInFlight = false
                 loginValidationView.text = when (result) {
                     is ConfigProbeResult.Success ->
-                        "${result.netName} / ${result.sid}：配置 ZIP 文件结构通过；Tinc 内容尚未完整校验，VPN 未连接"
+                        "${result.netName} / ${result.sid}：配置、节点身份和网关 RSA 公钥格式校验通过；尚未完成密钥交换或连接 VPN"
                     is ConfigProbeResult.Failure -> result.message
                 }
             }

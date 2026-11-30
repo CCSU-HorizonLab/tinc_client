@@ -11,8 +11,8 @@ android {
         applicationId = "com.tinclink.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2-phase0"
+        versionCode = 4
+        versionName = "0.1.3-phase0"
 
     }
 
@@ -38,6 +38,9 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+    sourceSets.getByName("test").resources.srcDir(
+        "../../../crates/vpn-core/tests/fixtures/backend-config",
+    )
 }
 
 dependencies {

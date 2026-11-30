@@ -67,10 +67,10 @@ object LoginApi {
                 }
                 output.toByteArray()
             }
-            if (ConfigArchiveInspector.inspect(bytes, identity.netName)) {
+            if (ConfigArchiveInspector.inspect(bytes, identity.netName, identity.sid)) {
                 ConfigProbeResult.Success(identity.sid, identity.netName)
             } else {
-                ConfigProbeResult.Failure("配置包文件结构不符合安全白名单")
+                ConfigProbeResult.Failure("配置包文件结构、节点身份或 Tinc 内容校验失败")
             }
         } catch (_: Exception) {
             ConfigProbeResult.Failure("配置下载失败，请检查网络与服务端")
