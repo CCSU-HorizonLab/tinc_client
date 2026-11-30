@@ -26,6 +26,7 @@ class LoginApiTest {
         assertTrue(LoginApi.parseSuccess(valid.replace("\"token\":\"secret-token\",", ""), "TL-7K9M-2Q4F") is LoginResult.Failure)
         assertTrue(LoginApi.parseSuccess(valid, "TL-9A8B-7C6D") is LoginResult.Failure)
         assertTrue(LoginApi.parseSuccess(valid.replace("10.0.11.213", "999.0.11.213"), "TL-7K9M-2Q4F") is LoginResult.Failure)
+        assertTrue(LoginApi.parseSuccess(valid.replace("\"net_name\":\"office\"", "\"net_name\":\"../office\""), "TL-7K9M-2Q4F") is LoginResult.Failure)
     }
 
     @Test
@@ -52,5 +53,14 @@ class LoginApiTest {
         assertEquals("TL-7K9M-2Q4F", request.getString("accessCode"))
         assertEquals("test-password", request.getString("password"))
         assertFalse(request.has("sid"))
+    }
+
+    @Test
+    fun configRequestUsesSidAndTokenWithoutPassword() {
+        val request = JSONObject(LoginApi.configRequestBody("android_a", "fixture-token"))
+        assertEquals("android_a", request.getString("sid"))
+        assertEquals("fixture-token", request.getString("token"))
+        assertFalse(request.has("password"))
+        assertFalse(request.has("accessCode"))
     }
 }

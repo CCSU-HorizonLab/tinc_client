@@ -12,6 +12,9 @@ desktop clients and does not yet contain a Tinc protocol engine.
   operating-system route is installed; this login does not start a VPN session.
 - The Debug build permits explicitly selected HTTP origins for isolated testing; release builds
   require HTTPS. Never enter a production password over HTTP.
+- A separate probe logs in, downloads the ZIP with that one-time token, and checks the two-file
+  allowlist in memory. It discards the token and archive. Tinc directives, keys and data-plane
+  compatibility are not yet fully validated on Android.
 - A foreground `VpnService` creates a non-blocking TUN file descriptor.
 - Only `192.0.2.1/32` (a documentation-only address) is routed to the Phase 0 TUN.
 - The descriptor is retained by the service and closed on user stop, service teardown, or
@@ -64,6 +67,8 @@ Do not reuse a Windows/Linux node ID, virtual IP, private key, or profile for th
 To test login separately, enter an Android-specific access code and password, press
 **测试服务端登录（不启动 VPN）**, and confirm the displayed node name and IP. This does not
 prove VPN connectivity.
+The **测试配置下载（不保存或启动）** button additionally checks the ZIP file list and size.
+It does not install Tinc configuration or establish a tunnel.
 
 ## Next integration boundary
 

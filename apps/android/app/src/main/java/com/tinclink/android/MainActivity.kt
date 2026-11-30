@@ -26,6 +26,7 @@ import com.tinclink.android.auth.LoginInputValidation
 import com.tinclink.android.auth.LoginInputValidator
 import com.tinclink.android.auth.LoginApi
 import com.tinclink.android.auth.LoginResult
+import com.tinclink.android.auth.ConfigProbeResult
 import com.tinclink.android.vpn.TincLinkVpnService
 import com.tinclink.android.vpn.VpnPhase
 import com.tinclink.android.vpn.VpnStatusStore
@@ -153,6 +154,10 @@ class MainActivity : Activity() {
             text = "测试服务端登录（不启动 VPN）"
             setOnClickListener { testServerLogin() }
         })
+        container.addView(Button(this).apply {
+            text = "测试配置下载（不保存或启动）"
+            setOnClickListener { testConfigurationDownload() }
+        })
         loginValidationView = TextView(this).apply {
             text = "尚未校验，也未向服务端发送任何数据"
             setPadding(0, 0, 0, padding)
@@ -245,6 +250,43 @@ class MainActivity : Activity() {
                     is LoginResult.Success ->
                         "服务端登录成功：${result.netName} / ${result.sid} / ${result.nodeIp}；收到 ${result.authorizedRouteCount} 条授权路由，尚未安装路由或连接 VPN"
                     is LoginResult.Failure -> result.message
+                }
+            }
+        }.start()
+    }
+
+    private fun testConfigurationDownload() {
+        if (loginInFlight) return
+        val validation = LoginInputValidator.validate(
+            serverInput.text.toString(), accessCodeInput.text.toString(),
+            passwordInput.text.toString(), allowHttpInput.isChecked,
+        )
+        if (validation is LoginInputValidation.Invalid) {
+            loginValidationView.text = "格式校验失败：${validation.message}"
+            return
+        }
+        val input = (validation as LoginInputValidation.Valid).input
+        if (input.serverOrigin.startsWith("http://") &&
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0
+        ) {
+            passwordInput.text.clear()
+            loginValidationView.text = "正式版本只允许 HTTPS 登录"
+            return
+        }
+        serverInput.setText(input.serverOrigin)
+        accessCodeInput.setText(input.accessCode)
+        passwordInput.text.clear()
+        loginInFlight = true
+        loginValidationView.text = "正在登录并检查配置 ZIP；不会保存或启动 VPN"
+        Thread {
+            val result = LoginApi.inspectConfiguration(input)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                loginInFlight = false
+                loginValidationView.text = when (result) {
+                    is ConfigProbeResult.Success ->
+                        "${result.netName} / ${result.sid}：配置 ZIP 文件结构通过；Tinc 内容尚未完整校验，VPN 未连接"
+                    is ConfigProbeResult.Failure -> result.message
                 }
             }
         }.start()

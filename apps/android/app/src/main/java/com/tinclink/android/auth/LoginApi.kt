@@ -14,13 +14,76 @@ sealed interface LoginResult {
     data class Failure(val message: String) : LoginResult
 }
 
+sealed interface ConfigProbeResult {
+    data class Success(val sid: String, val netName: String) : ConfigProbeResult
+    data class Failure(val message: String) : ConfigProbeResult
+}
+
 /** Phase 0 login probe. The returned token is validated and discarded, never persisted. */
 object LoginApi {
-    fun login(input: ValidatedLoginInput): LoginResult {
+    private class LoginResponse(val result: LoginResult, val token: String?)
+
+    fun login(input: ValidatedLoginInput): LoginResult = loginResponse(input).result
+
+    fun inspectConfiguration(input: ValidatedLoginInput): ConfigProbeResult {
+        val login = loginResponse(input)
+        val identity = login.result as? LoginResult.Success
+            ?: return ConfigProbeResult.Failure((login.result as LoginResult.Failure).message)
+        val token = login.token ?: return ConfigProbeResult.Failure("登录响应缺少有效令牌")
+        val connection = try {
+            URL(input.serverOrigin + "api/tinc/client/config/download")
+                .openConnection() as HttpURLConnection
+        } catch (_: Exception) {
+            return ConfigProbeResult.Failure("无法创建配置下载连接")
+        }
+        return try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 20_000
+            connection.instanceFollowRedirects = false
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "application/zip")
+            val request = configRequestBody(identity.sid, token).toByteArray(Charsets.UTF_8)
+            connection.outputStream.use { it.write(request) }
+            if (connection.responseCode != 200) {
+                return ConfigProbeResult.Failure("配置下载失败：HTTP ${connection.responseCode}")
+            }
+            if (!connection.contentType?.substringBefore(';')?.trim()
+                    .equals("application/zip", ignoreCase = true)
+            ) {
+                return ConfigProbeResult.Failure("配置下载响应不是 ZIP")
+            }
+            val bytes = connection.inputStream.use { stream ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(4096)
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    if (output.size() + count > 4 * 1024 * 1024) {
+                        return ConfigProbeResult.Failure("配置包超过大小限制")
+                    }
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+            if (ConfigArchiveInspector.inspect(bytes, identity.netName)) {
+                ConfigProbeResult.Success(identity.sid, identity.netName)
+            } else {
+                ConfigProbeResult.Failure("配置包文件结构不符合安全白名单")
+            }
+        } catch (_: Exception) {
+            ConfigProbeResult.Failure("配置下载失败，请检查网络与服务端")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun loginResponse(input: ValidatedLoginInput): LoginResponse {
         val connection = try {
             URL(input.serverOrigin + "api/tinc/client/login").openConnection() as HttpURLConnection
         } catch (_: Exception) {
-            return LoginResult.Failure("无法创建服务端连接")
+            return LoginResponse(LoginResult.Failure("无法创建服务端连接"), null)
         }
         return try {
             connection.requestMethod = "POST"
@@ -33,11 +96,11 @@ object LoginApi {
             val body = requestBody(input).toByteArray(Charsets.UTF_8)
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode != 200) {
-                return LoginResult.Failure("登录失败：HTTP ${connection.responseCode}")
+                return LoginResponse(LoginResult.Failure("登录失败：HTTP ${connection.responseCode}"), null)
             }
             val contentType = connection.contentType?.substringBefore(';')?.trim()
             if (!contentType.equals("application/json", ignoreCase = true)) {
-                return LoginResult.Failure("登录响应不是 JSON")
+                return LoginResponse(LoginResult.Failure("登录响应不是 JSON"), null)
             }
             val bytes = connection.inputStream.use { stream ->
                 val output = java.io.ByteArrayOutputStream()
@@ -46,15 +109,18 @@ object LoginApi {
                     val count = stream.read(buffer)
                     if (count < 0) break
                     if (output.size() + count > 64 * 1024) {
-                        return LoginResult.Failure("登录响应超过大小限制")
+                        return LoginResponse(LoginResult.Failure("登录响应超过大小限制"), null)
                     }
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()
             }
-            parseSuccess(String(bytes, Charsets.UTF_8), input.accessCode)
+            val text = String(bytes, Charsets.UTF_8)
+            val result = parseSuccess(text, input.accessCode)
+            val token = if (result is LoginResult.Success) JSONObject(text).getString("token") else null
+            LoginResponse(result, token)
         } catch (_: Exception) {
-            LoginResult.Failure("登录请求失败，请检查地址和网络")
+            LoginResponse(LoginResult.Failure("登录请求失败，请检查地址和网络"), null)
         } finally {
             connection.disconnect()
         }
@@ -63,6 +129,11 @@ object LoginApi {
     internal fun requestBody(input: ValidatedLoginInput): String = JSONObject()
         .put("accessCode", input.accessCode)
         .put("password", input.password)
+        .toString()
+
+    internal fun configRequestBody(sid: String, token: String): String = JSONObject()
+        .put("sid", sid)
+        .put("token", token)
         .toString()
 
     internal fun parseSuccess(body: String, requestedCode: String): LoginResult {
@@ -74,6 +145,11 @@ object LoginApi {
             }
             val sid = json.requiredString("sid")
             val netName = json.requiredString("net_name")
+            if (!validIdentifier(sid) || !validIdentifier(netName) ||
+                sid.equals("server_master", ignoreCase = true)
+            ) {
+                return LoginResult.Failure("服务端返回的节点或网络名称无效")
+            }
             val nodeIp = json.requiredString("node_ip")
             json.requiredString("token")
             val returnedCode = json.opt("access_code")
@@ -137,4 +213,8 @@ object LoginApi {
             octet
         }
     }
+
+    private fun validIdentifier(value: String): Boolean =
+        value.length in 1..64 && value.all { it in 'a'..'z' || it in 'A'..'Z' ||
+            it in '0'..'9' || it == '_' }
 }
