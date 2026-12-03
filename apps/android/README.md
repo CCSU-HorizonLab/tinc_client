@@ -20,6 +20,10 @@ desktop clients and does not yet contain a Tinc protocol engine.
 - Only `192.0.2.1/32` (a documentation-only address) is routed to the Phase 0 TUN.
 - The descriptor is retained by the service and closed on user stop, service teardown, or
   system revocation.
+- A repository-owned JNI bridge duplicates the TUN descriptor, checks raw-IP TUN flags,
+  and releases only the duplicate. It creates unconnected TCP/UDP test sockets, asks the
+  service to protect them, then closes them. No packet is read, written or sent by this probe.
+  A bridge failure stops startup and releases the service-owned TUN.
 - The UI and notification explicitly distinguish "TUN ready" from "Tinc connected".
 - Login and download probes lock the input fields while running. Leaving the Activity cancels
   their local HTTP connections and clears the password; late callbacks cannot overwrite a newer
@@ -34,6 +38,7 @@ Android-to-Windows/Linux connectivity.
 - Android Studio or the official Android SDK command-line tools with SDK Platform 36
 - Android SDK Build-Tools 35.0.0 or newer and Platform-Tools (`adb`)
 - Gradle 8.13, downloaded and checksum-verified by the committed Gradle wrapper
+- NDK 28.2.13676358 and CMake 3.22.1 (installed by SDK Manager under the SDK license)
 
 ## Build and test
 
@@ -41,6 +46,7 @@ Android-to-Windows/Linux connectivity.
 ./gradlew testDebugUnitTest
 ./gradlew lintDebug
 ./gradlew assembleDebug
+./gradlew assembleDebugAndroidTest
 ```
 
 On Windows, use `gradlew.bat` in place of `./gradlew`.
@@ -58,7 +64,7 @@ app/build/outputs/apk/debug/app-debug.apk
 3. Open TincLink Android and press **申请权限并创建 TUN**.
 4. Accept the Android system VPN dialog.
 5. Confirm the UI says `TUN_READY`, the foreground notification is visible, and Android shows
-   the VPN indicator.
+   the VPN indicator. This build requires native FD and socket-protection checks to pass first.
 6. Press **关闭并释放 TUN** and confirm the indicator and notification disappear.
 7. Collect evidence without credentials:
 
@@ -76,6 +82,15 @@ It does not install Tinc configuration or establish a tunnel.
 During a slow probe, switch to another app and return. Confirm cancellation is displayed and
 the fields are editable. A subsequent probe must not be overwritten by the cancelled result.
 
+Native negative-path tests require an emulator or device:
+
+```text
+./gradlew connectedDebugAndroidTest
+```
+
+These tests reject invalid FDs and pipes, and check that rejecting a pipe does not close
+the borrowed descriptor. They do not automatically grant VPN consent or prove TUN/P2P traffic.
+
 ## Next integration boundary
 
 The future Tinc engine must accept the `VpnService` TUN descriptor without root, protect its
@@ -83,3 +98,21 @@ underlying transport sockets from VPN recursion, and close or return descriptor 
 every failure path. The current server uses Tinc 1.0.x-compatible router configuration, while
 rootless Android file-descriptor support is a Tinc 1.1 capability. Protocol, configuration,
 licensing, and real gateway compatibility must be validated before bundling any engine.
+
+Upstream source investigation (not a bundled engine):
+
+- [tinc fd_device.c](https://github.com/gsliepen/tinc/blob/1.1/src/fd_device.c) accepts an FD
+  or receives one over a Unix socket, handles raw-IP packets, and closes its owned FD on shutdown.
+  A future engine must receive a duplicate with explicit ownership, not the service-owned FD.
+- [tinc COPYING](https://github.com/gsliepen/tinc/blob/1.1/COPYING) identifies GPL-2.0-or-later.
+  Distribution scope, matching source, notices and dependency licenses need review before
+  incorporating the engine. No third-party Tinc/Android app source is copied into this bridge.
+- [Android VpnService](https://developer.android.com/reference/android/net/VpnService)
+  documents `protect()` for transport sockets. The real engine must protect every created
+  transport socket, including reconnects; this one-off probe does not implement that hook.
+- [Android 16 KB guidance](https://developer.android.com/guide/practices/page-sizes) notes
+  NDK r28 defaults to 16 KB ELF alignment. Native runtime behavior still needs device testing.
+
+Next gates: pin and review a Tinc engine revision and native dependencies; build the engine
+for Android; implement FD handoff and per-socket protection; integrate independent Android
+identity/keys and lease handling; validate handshake against an isolated 1.0.x gateway.

@@ -65,9 +65,10 @@ class TincLinkVpnService : VpnService() {
 
             tunInterface = established
             tunCloseNeedsRetry = false
+            NativeTunBridge.verify(established.fd, this)
             publish(
                 VpnPhase.TUN_READY,
-                "TUN 已创建；仅接管文档测试地址，尚未建立 Tinc 隧道",
+                "TUN 原生描述符和 Socket 保护检查通过；尚未建立 Tinc 隧道",
                 established.fd,
             )
             updateNotification("TUN 已创建，等待 Tinc 引擎接入")

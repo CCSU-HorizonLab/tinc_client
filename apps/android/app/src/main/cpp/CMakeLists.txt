@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(tinclink_android_bridge LANGUAGES C)
+add_library(tinclink_android_bridge SHARED tun_bridge.c)
+target_compile_features(tinclink_android_bridge PRIVATE c_std_11)
+target_compile_options(tinclink_android_bridge PRIVATE -Wall -Wextra -Werror)
+target_link_options(tinclink_android_bridge PRIVATE "-Wl,-z,max-page-size=16384")
