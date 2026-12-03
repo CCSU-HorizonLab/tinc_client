@@ -21,6 +21,9 @@ desktop clients and does not yet contain a Tinc protocol engine.
 - The descriptor is retained by the service and closed on user stop, service teardown, or
   system revocation.
 - The UI and notification explicitly distinguish "TUN ready" from "Tinc connected".
+- Login and download probes lock the input fields while running. Leaving the Activity cancels
+  their local HTTP connections and clears the password; late callbacks cannot overwrite a newer
+  probe. Cancellation does not undo a login already processed by the server.
 
 Phase 0 does **not** prove gateway reachability, Tinc authentication, packet transport, or
 Android-to-Windows/Linux connectivity.
@@ -70,6 +73,8 @@ To test login separately, enter an Android-specific access code and password, pr
 prove VPN connectivity.
 The **测试配置下载（不保存或启动）** button checks ZIP paths, sizes and the supported Tinc content.
 It does not install Tinc configuration or establish a tunnel.
+During a slow probe, switch to another app and return. Confirm cancellation is displayed and
+the fields are editable. A subsequent probe must not be overwritten by the cancelled result.
 
 ## Next integration boundary
 

@@ -27,6 +27,7 @@ import com.tinclink.android.auth.LoginInputValidator
 import com.tinclink.android.auth.LoginApi
 import com.tinclink.android.auth.LoginResult
 import com.tinclink.android.auth.ConfigProbeResult
+import com.tinclink.android.auth.ProbeRequest
 import com.tinclink.android.vpn.TincLinkVpnService
 import com.tinclink.android.vpn.VpnPhase
 import com.tinclink.android.vpn.VpnStatusStore
@@ -41,7 +42,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private var receiverRegistered = false
     private var startPendingAfterNotificationRequest = false
-    private var loginInFlight = false
+    private var activeProbe: ProbeRequest? = null
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -63,6 +64,12 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        val previous = activeProbe
+        activeProbe = null
+        previous?.cancel()
+        setProbeInputsEnabled(true)
+        passwordInput.text.clear()
+        if (previous != null) loginValidationView.text = "页面已离开，请求已取消；返回后可重新测试"
         if (receiverRegistered) {
             unregisterReceiver(statusReceiver)
             receiverRegistered = false
@@ -194,6 +201,7 @@ class MainActivity : Activity() {
     }
 
     private fun validateLoginInput() {
+        if (activeProbe != null) return
         when (
             val result = LoginInputValidator.validate(
                 server = serverInput.text.toString(),
@@ -217,7 +225,7 @@ class MainActivity : Activity() {
     }
 
     private fun testServerLogin() {
-        if (loginInFlight) return
+        if (activeProbe != null) return
         val validation = LoginInputValidator.validate(
             serverInput.text.toString(),
             accessCodeInput.text.toString(),
@@ -239,13 +247,16 @@ class MainActivity : Activity() {
         serverInput.setText(input.serverOrigin)
         accessCodeInput.setText(input.accessCode)
         passwordInput.text.clear()
-        loginInFlight = true
+        val probe = ProbeRequest()
+        activeProbe = probe
+        setProbeInputsEnabled(false)
         loginValidationView.text = "正在验证服务端身份；此操作不会启动 VPN"
         Thread {
-            val result = LoginApi.login(input)
+            val result = LoginApi.login(input, probe)
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                loginInFlight = false
+                if (isDestroyed || activeProbe !== probe) return@runOnUiThread
+                activeProbe = null
+                setProbeInputsEnabled(true)
                 loginValidationView.text = when (result) {
                     is LoginResult.Success ->
                         "服务端登录成功：${result.netName} / ${result.sid} / ${result.nodeIp}；收到 ${result.authorizedRouteCount} 条授权路由，尚未安装路由或连接 VPN"
@@ -256,7 +267,7 @@ class MainActivity : Activity() {
     }
 
     private fun testConfigurationDownload() {
-        if (loginInFlight) return
+        if (activeProbe != null) return
         val validation = LoginInputValidator.validate(
             serverInput.text.toString(), accessCodeInput.text.toString(),
             passwordInput.text.toString(), allowHttpInput.isChecked,
@@ -276,13 +287,16 @@ class MainActivity : Activity() {
         serverInput.setText(input.serverOrigin)
         accessCodeInput.setText(input.accessCode)
         passwordInput.text.clear()
-        loginInFlight = true
+        val probe = ProbeRequest()
+        activeProbe = probe
+        setProbeInputsEnabled(false)
         loginValidationView.text = "正在登录并检查配置 ZIP；不会保存或启动 VPN"
         Thread {
-            val result = LoginApi.inspectConfiguration(input)
+            val result = LoginApi.inspectConfiguration(input, probe)
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                loginInFlight = false
+                if (isDestroyed || activeProbe !== probe) return@runOnUiThread
+                activeProbe = null
+                setProbeInputsEnabled(true)
                 loginValidationView.text = when (result) {
                     is ConfigProbeResult.Success ->
                         "${result.netName} / ${result.sid}：配置、节点身份和网关 RSA 公钥格式校验通过；尚未完成密钥交换或连接 VPN"
@@ -306,6 +320,13 @@ class MainActivity : Activity() {
             return
         }
         requestVpnPermission()
+    }
+
+    private fun setProbeInputsEnabled(enabled: Boolean) {
+        serverInput.isEnabled = enabled
+        accessCodeInput.isEnabled = enabled
+        passwordInput.isEnabled = enabled
+        allowHttpInput.isEnabled = enabled
     }
 
     @Suppress("DEPRECATION")

@@ -23,10 +23,11 @@ sealed interface ConfigProbeResult {
 object LoginApi {
     private class LoginResponse(val result: LoginResult, val token: String?)
 
-    fun login(input: ValidatedLoginInput): LoginResult = loginResponse(input).result
+    fun login(input: ValidatedLoginInput, request: ProbeRequest): LoginResult =
+        loginResponse(input, request).result
 
-    fun inspectConfiguration(input: ValidatedLoginInput): ConfigProbeResult {
-        val login = loginResponse(input)
+    fun inspectConfiguration(input: ValidatedLoginInput, probe: ProbeRequest): ConfigProbeResult {
+        val login = loginResponse(input, probe)
         val identity = login.result as? LoginResult.Success
             ?: return ConfigProbeResult.Failure((login.result as LoginResult.Failure).message)
         val token = login.token ?: return ConfigProbeResult.Failure("登录响应缺少有效令牌")
@@ -37,6 +38,7 @@ object LoginApi {
             return ConfigProbeResult.Failure("无法创建配置下载连接")
         }
         return try {
+            probe.attach(connection)
             connection.requestMethod = "POST"
             connection.connectTimeout = 5_000
             connection.readTimeout = 20_000
@@ -45,6 +47,7 @@ object LoginApi {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             connection.setRequestProperty("Accept", "application/zip")
             val request = configRequestBody(identity.sid, token).toByteArray(Charsets.UTF_8)
+            probe.checkActive()
             connection.outputStream.use { it.write(request) }
             if (connection.responseCode != 200) {
                 return ConfigProbeResult.Failure("配置下载失败：HTTP ${connection.responseCode}")
@@ -58,6 +61,7 @@ object LoginApi {
                 val output = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
                 while (true) {
+                    probe.checkActive()
                     val count = stream.read(buffer)
                     if (count < 0) break
                     if (output.size() + count > 4 * 1024 * 1024) {
@@ -67,6 +71,7 @@ object LoginApi {
                 }
                 output.toByteArray()
             }
+            probe.checkActive()
             if (ConfigArchiveInspector.inspect(bytes, identity.netName, identity.sid)) {
                 ConfigProbeResult.Success(identity.sid, identity.netName)
             } else {
@@ -75,17 +80,19 @@ object LoginApi {
         } catch (_: Exception) {
             ConfigProbeResult.Failure("配置下载失败，请检查网络与服务端")
         } finally {
+            probe.detach(connection)
             connection.disconnect()
         }
     }
 
-    private fun loginResponse(input: ValidatedLoginInput): LoginResponse {
+    private fun loginResponse(input: ValidatedLoginInput, probe: ProbeRequest): LoginResponse {
         val connection = try {
             URL(input.serverOrigin + "api/tinc/client/login").openConnection() as HttpURLConnection
         } catch (_: Exception) {
             return LoginResponse(LoginResult.Failure("无法创建服务端连接"), null)
         }
         return try {
+            probe.attach(connection)
             connection.requestMethod = "POST"
             connection.connectTimeout = 5_000
             connection.readTimeout = 20_000
@@ -94,6 +101,7 @@ object LoginApi {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             connection.setRequestProperty("Accept", "application/json")
             val body = requestBody(input).toByteArray(Charsets.UTF_8)
+            probe.checkActive()
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode != 200) {
                 return LoginResponse(LoginResult.Failure("登录失败：HTTP ${connection.responseCode}"), null)
@@ -106,6 +114,7 @@ object LoginApi {
                 val output = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
                 while (true) {
+                    probe.checkActive()
                     val count = stream.read(buffer)
                     if (count < 0) break
                     if (output.size() + count > 64 * 1024) {
@@ -116,12 +125,14 @@ object LoginApi {
                 output.toByteArray()
             }
             val text = String(bytes, Charsets.UTF_8)
+            probe.checkActive()
             val result = parseSuccess(text, input.accessCode)
             val token = if (result is LoginResult.Success) JSONObject(text).getString("token") else null
             LoginResponse(result, token)
         } catch (_: Exception) {
             LoginResponse(LoginResult.Failure("登录请求失败，请检查地址和网络"), null)
         } finally {
+            probe.detach(connection)
             connection.disconnect()
         }
     }
