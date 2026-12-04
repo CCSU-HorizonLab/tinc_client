@@ -28,6 +28,7 @@ import com.tinclink.android.auth.LoginApi
 import com.tinclink.android.auth.LoginResult
 import com.tinclink.android.auth.ConfigProbeResult
 import com.tinclink.android.auth.ProbeRequest
+import com.tinclink.android.auth.AndroidNodeKeyStore
 import com.tinclink.android.vpn.TincLinkVpnService
 import com.tinclink.android.vpn.VpnPhase
 import com.tinclink.android.vpn.VpnStatusStore
@@ -165,6 +166,10 @@ class MainActivity : Activity() {
             text = "测试配置下载（不保存或启动）"
             setOnClickListener { testConfigurationDownload() }
         })
+        container.addView(Button(this).apply {
+            text = "登录并准备本机密钥（仅本地保存）"
+            setOnClickListener { testConfigurationDownload(prepareKey = true) }
+        })
         loginValidationView = TextView(this).apply {
             text = "尚未校验，也未向服务端发送任何数据"
             setPadding(0, 0, 0, padding)
@@ -266,7 +271,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun testConfigurationDownload() {
+    private fun testConfigurationDownload(prepareKey: Boolean = false) {
         if (activeProbe != null) return
         val validation = LoginInputValidator.validate(
             serverInput.text.toString(), accessCodeInput.text.toString(),
@@ -290,16 +295,21 @@ class MainActivity : Activity() {
         val probe = ProbeRequest()
         activeProbe = probe
         setProbeInputsEnabled(false)
-        loginValidationView.text = "正在登录并检查配置 ZIP；不会保存或启动 VPN"
+        loginValidationView.text = if (prepareKey) "正在登录并准备本机密钥；不会上传公钥或启动 VPN"
+            else "正在登录并检查配置 ZIP；不会保存或启动 VPN"
+        val keyStore = AndroidNodeKeyStore(applicationContext)
         Thread {
-            val result = LoginApi.inspectConfiguration(input, probe)
+            val result = if (prepareKey) LoginApi.prepareNodeKey(input, probe, keyStore)
+                else LoginApi.inspectConfiguration(input, probe)
             runOnUiThread {
                 if (isDestroyed || activeProbe !== probe) return@runOnUiThread
                 activeProbe = null
                 setProbeInputsEnabled(true)
                 loginValidationView.text = when (result) {
                     is ConfigProbeResult.Success ->
-                        "${result.netName} / ${result.sid}：配置、节点身份和网关 RSA 公钥格式校验通过；尚未完成密钥交换或连接 VPN"
+                        if (result.keyFingerprint != null)
+                            "${result.netName} / ${result.sid}：本机密钥已准备并保存；公钥 SHA-256：${result.keyFingerprint}；尚未上传或连接 VPN"
+                        else "${result.netName} / ${result.sid}：配置、节点身份和网关 RSA 公钥格式校验通过；尚未完成密钥交换或连接 VPN"
                     is ConfigProbeResult.Failure -> result.message
                 }
             }

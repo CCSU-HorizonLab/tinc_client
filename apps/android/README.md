@@ -28,6 +28,13 @@ desktop clients and does not yet contain a Tinc protocol engine.
 - Login and download probes lock the input fields while running. Leaving the Activity cancels
   their local HTTP connections and clears the password; late callbacks cannot overwrite a newer
   probe. Cancellation does not undo a login already processed by the server.
+- **登录并准备本机密钥（仅本地保存）** authenticates then requires positive numeric Network ID
+  and Node ID. RSA-3072 private keys are encrypted with an Android Keystore AES-256-GCM key
+  and atomically stored under `noBackupFilesDir/node-keys`. Server origin and stable IDs scope
+  the file and authenticated encryption. Existing keys are reused; corruption or loss of the
+  wrapping key fails closed. No automatic key replacement, rotation or upload is implemented.
+  The UI shows only SHA-256 of the canonical PKCS#1 public PEM. Stored private material uses
+  encrypted PKCS#8; a future engine adapter must explicitly handle its required input format.
 
 Phase 0 does **not** prove gateway reachability, Tinc authentication, packet transport, or
 Android-to-Windows/Linux connectivity.
@@ -79,6 +86,10 @@ To test login separately, enter an Android-specific access code and password, pr
 prove VPN connectivity.
 The **测试配置下载（不保存或启动）** button checks ZIP paths, sizes and the supported Tinc content.
 It does not install Tinc configuration or establish a tunnel.
+Use a dedicated Android node for key preparation. Repeat preparation and verify the same public
+fingerprint. App uninstall/data clear removes the local identity; there is no key backup or
+automatic recovery. Cancellation may occur after a local key has been durably saved; the next
+attempt reuses that key. Device Keystore/storage tests must run on Android, not a host JVM.
 During a slow probe, switch to another app and return. Confirm cancellation is displayed and
 the fields are editable. A subsequent probe must not be overwritten by the cancelled result.
 

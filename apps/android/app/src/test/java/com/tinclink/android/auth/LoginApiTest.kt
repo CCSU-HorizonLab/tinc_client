@@ -63,4 +63,13 @@ class LoginApiTest {
         assertFalse(request.has("password"))
         assertFalse(request.has("accessCode"))
     }
+
+    @Test fun stableIdsAreReadWithoutCoercingStrings() {
+        val response = valid.replace("\"status\":1", "\"status\":1,\"network_id\":8,\"node_id\":5")
+        val result = LoginApi.parseSuccess(response, "TL-7K9M-2Q4F") as LoginResult.Success
+        assertEquals(8L, result.networkId)
+        assertEquals(5L, result.nodeId)
+        val invalid = response.replace("\"network_id\":8", "\"network_id\":\"8\"")
+        assertEquals(null, (LoginApi.parseSuccess(invalid, "TL-7K9M-2Q4F") as LoginResult.Success).networkId)
+    }
 }

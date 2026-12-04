@@ -10,12 +10,14 @@ sealed interface LoginResult {
         val netName: String,
         val nodeIp: String,
         val authorizedRouteCount: Int,
+        val networkId: Long? = null,
+        val nodeId: Long? = null,
     ) : LoginResult
     data class Failure(val message: String) : LoginResult
 }
 
 sealed interface ConfigProbeResult {
-    data class Success(val sid: String, val netName: String) : ConfigProbeResult
+    data class Success(val sid: String, val netName: String, val keyFingerprint: String? = null) : ConfigProbeResult
     data class Failure(val message: String) : ConfigProbeResult
 }
 
@@ -25,6 +27,25 @@ object LoginApi {
 
     fun login(input: ValidatedLoginInput, request: ProbeRequest): LoginResult =
         loginResponse(input, request).result
+
+    fun prepareNodeKey(input: ValidatedLoginInput, probe: ProbeRequest, keys: AndroidNodeKeyStore): ConfigProbeResult {
+        val response = loginResponse(input, probe).result
+        if (response !is LoginResult.Success) {
+            return ConfigProbeResult.Failure((response as LoginResult.Failure).message)
+        }
+        val networkId = response.networkId
+            ?: return ConfigProbeResult.Failure("服务端缺少有效 Network ID，无法安全绑定密钥")
+        val nodeId = response.nodeId
+            ?: return ConfigProbeResult.Failure("服务端缺少有效 Node ID，无法安全绑定密钥")
+        return try {
+            probe.checkActive()
+            val fingerprint = keys.ensure(input.serverOrigin, networkId, nodeId)
+            probe.checkActive()
+            ConfigProbeResult.Success(response.sid, response.netName, fingerprint)
+        } catch (_: Exception) {
+            ConfigProbeResult.Failure("本机密钥准备失败或已取消；已有密钥未自动替换")
+        }
+    }
 
     fun inspectConfiguration(input: ValidatedLoginInput, probe: ProbeRequest): ConfigProbeResult {
         val login = loginResponse(input, probe)
@@ -204,7 +225,12 @@ object LoginApi {
                 }
                 uniqueRoutes.add(route)
             }
-            LoginResult.Success(sid, netName, nodeIp, uniqueRoutes.size)
+            fun id(key: String): Long? = when (val value = json.opt(key)) {
+                is Int -> value.toLong().takeIf { it > 0 }
+                is Long -> value.takeIf { it > 0 }
+                else -> null
+            }
+            LoginResult.Success(sid, netName, nodeIp, uniqueRoutes.size, id("network_id"), id("node_id"))
         } catch (_: Exception) {
             LoginResult.Failure("登录响应缺少有效节点身份")
         }
