@@ -15,6 +15,13 @@ object TincConfigValidator {
             "name" to sid, "mode" to "router", "addressfamily" to "ipv4",
             "connectto" to "server_master",
         ))
+        require(validateHost(host))
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    fun validateHost(host: String): Boolean = try {
         val begin = "-----BEGIN RSA PUBLIC KEY-----"
         val end = "-----END RSA PUBLIC KEY-----"
         require(!host.contains("PRIVATE KEY"))

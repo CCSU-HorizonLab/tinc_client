@@ -32,7 +32,8 @@ desktop clients and does not yet contain a Tinc protocol engine.
   and Node ID. RSA-3072 private keys are encrypted with an Android Keystore AES-256-GCM key
   and atomically stored under `noBackupFilesDir/node-keys`. Server origin and stable IDs scope
   the file and authenticated encryption. Existing keys are reused; corruption or loss of the
-  wrapping key fails closed. No automatic key replacement, rotation or upload is implemented.
+  wrapping key fails closed. This button does not upload keys; automatic replacement and rotation
+  are not implemented.
   The UI shows only SHA-256 of the canonical PKCS#1 public PEM. Stored private material uses
   encrypted PKCS#8; a future engine adapter must explicitly handle its required input format.
 
@@ -90,6 +91,15 @@ Use a dedicated Android node for key preparation. Repeat preparation and verify 
 fingerprint. App uninstall/data clear removes the local identity; there is no key backup or
 automatic recovery. Cancellation may occur after a local key has been durably saved; the next
 attempt reuses that key. Device Keystore/storage tests must run on Android, not a host JVM.
+
+**登录并交换公钥（不启动 VPN）** uses one authenticated session to download/validate the ZIP,
+then prepares or reuses the independent local key and uploads only the assigned `/32` Subnet
+and PKCS#1 RSA public PEM to `/api/tinc/client/key/upload` (`action=exchangeFile`). The response
+must be HTTP 200, `text/plain`, and a valid gateway Host. Tokens and responses remain in memory.
+Errors never rotate the local key. A timeout/cancellation may follow a server-side write, so retry
+uses the same key; this client does not undo a key already accepted by the server. Use a dedicated
+Android node: uploading a different device's key to an existing node may affect that device.
+This operation does not prove gateway deployment or Tinc handshake and does not start a VPN.
 During a slow probe, switch to another app and return. Confirm cancellation is displayed and
 the fields are editable. A subsequent probe must not be overwritten by the cancelled result.
 

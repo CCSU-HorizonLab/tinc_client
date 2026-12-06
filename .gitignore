@@ -4,6 +4,7 @@ target-linux/
 dist/
 apps/desktop/src-tauri/gen/
 apps/android/.gradle/
+apps/android/.kotlin/
 apps/android/local.properties
 apps/android/**/build/
 apps/android/**/.cxx/

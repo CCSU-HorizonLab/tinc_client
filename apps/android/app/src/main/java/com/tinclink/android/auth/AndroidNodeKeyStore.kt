@@ -17,7 +17,10 @@ class AndroidNodeKeyStore(context: Context) {
     private val root = File(context.noBackupFilesDir, "node-keys")
 
     /** Existing corrupt/unreadable keys fail closed; this operation never rotates them. */
-    fun ensure(origin: String, networkId: Long, nodeId: Long): String = synchronized(lock) {
+    fun ensure(origin: String, networkId: Long, nodeId: Long): String =
+        NodeKeys.fingerprint(publicKey(origin, networkId, nodeId))
+
+    fun publicKey(origin: String, networkId: Long, nodeId: Long): String = synchronized(lock) {
         val profile = NodeKeys.profile(origin, networkId, nodeId)
         check(root.isDirectory || root.mkdirs())
         RandomAccessFile(File(root, ".lock"), "rw").use { fileLock ->
@@ -65,7 +68,7 @@ class AndroidNodeKeyStore(context: Context) {
                             throw error
                         }
                     }
-                    NodeKeys.fingerprint(publicPem)
+                    publicPem
                 } finally {
                     privateBytes.fill(0)
                 }

@@ -17,7 +17,8 @@ sealed interface LoginResult {
 }
 
 sealed interface ConfigProbeResult {
-    data class Success(val sid: String, val netName: String, val keyFingerprint: String? = null) : ConfigProbeResult
+    data class Success(val sid: String, val netName: String, val keyFingerprint: String? = null,
+        val keyExchanged: Boolean = false) : ConfigProbeResult
     data class Failure(val message: String) : ConfigProbeResult
 }
 
@@ -52,6 +53,34 @@ object LoginApi {
         val identity = login.result as? LoginResult.Success
             ?: return ConfigProbeResult.Failure((login.result as LoginResult.Failure).message)
         val token = login.token ?: return ConfigProbeResult.Failure("登录响应缺少有效令牌")
+        return downloadConfiguration(input, probe, identity, token)
+    }
+
+    fun exchangeNodeKey(input: ValidatedLoginInput, probe: ProbeRequest, keys: AndroidNodeKeyStore): ConfigProbeResult {
+        val login = loginResponse(input, probe)
+        val identity = login.result as? LoginResult.Success
+            ?: return ConfigProbeResult.Failure((login.result as LoginResult.Failure).message)
+        val token = login.token ?: return ConfigProbeResult.Failure("登录响应缺少有效令牌")
+        val networkId = identity.networkId ?: return ConfigProbeResult.Failure("缺少 Network ID，已停止密钥交换")
+        val nodeId = identity.nodeId ?: return ConfigProbeResult.Failure("缺少 Node ID，已停止密钥交换")
+        val config = downloadConfiguration(input, probe, identity, token)
+        if (config is ConfigProbeResult.Failure) return config
+        return try {
+            probe.checkActive()
+            val public = keys.publicKey(input.serverOrigin, networkId, nodeId)
+            probe.checkActive()
+            val host = "Subnet = ${identity.nodeIp}/32\n\n$public"
+            if (!KeyExchangeApi.upload(input.serverOrigin, identity.sid, token, host, probe)) {
+                return ConfigProbeResult.Failure("公钥交换未确认成功；本机密钥已保留，可重试")
+            }
+            ConfigProbeResult.Success(identity.sid, identity.netName, NodeKeys.fingerprint(public), true)
+        } catch (_: Exception) {
+            ConfigProbeResult.Failure("公钥交换失败或已取消；本机密钥已保留，服务端结果可能需重试确认")
+        }
+    }
+
+    private fun downloadConfiguration(input: ValidatedLoginInput, probe: ProbeRequest,
+        identity: LoginResult.Success, token: String): ConfigProbeResult {
         val connection = try {
             URL(input.serverOrigin + "api/tinc/client/config/download")
                 .openConnection() as HttpURLConnection

@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinclink.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.1.6-phase0"
+        versionCode = 8
+        versionName = "0.1.7-phase0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
 

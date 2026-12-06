@@ -170,6 +170,10 @@ class MainActivity : Activity() {
             text = "登录并准备本机密钥（仅本地保存）"
             setOnClickListener { testConfigurationDownload(prepareKey = true) }
         })
+        container.addView(Button(this).apply {
+            text = "登录并交换公钥（不启动 VPN）"
+            setOnClickListener { testConfigurationDownload(exchangeKey = true) }
+        })
         loginValidationView = TextView(this).apply {
             text = "尚未校验，也未向服务端发送任何数据"
             setPadding(0, 0, 0, padding)
@@ -271,7 +275,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun testConfigurationDownload(prepareKey: Boolean = false) {
+    private fun testConfigurationDownload(prepareKey: Boolean = false, exchangeKey: Boolean = false) {
         if (activeProbe != null) return
         val validation = LoginInputValidator.validate(
             serverInput.text.toString(), accessCodeInput.text.toString(),
@@ -295,11 +299,13 @@ class MainActivity : Activity() {
         val probe = ProbeRequest()
         activeProbe = probe
         setProbeInputsEnabled(false)
-        loginValidationView.text = if (prepareKey) "正在登录并准备本机密钥；不会上传公钥或启动 VPN"
+        loginValidationView.text = if (exchangeKey) "正在登录、校验配置并交换公钥；不会启动 VPN"
+            else if (prepareKey) "正在登录并准备本机密钥；不会上传公钥或启动 VPN"
             else "正在登录并检查配置 ZIP；不会保存或启动 VPN"
         val keyStore = AndroidNodeKeyStore(applicationContext)
         Thread {
-            val result = if (prepareKey) LoginApi.prepareNodeKey(input, probe, keyStore)
+            val result = if (exchangeKey) LoginApi.exchangeNodeKey(input, probe, keyStore)
+                else if (prepareKey) LoginApi.prepareNodeKey(input, probe, keyStore)
                 else LoginApi.inspectConfiguration(input, probe)
             runOnUiThread {
                 if (isDestroyed || activeProbe !== probe) return@runOnUiThread
@@ -307,7 +313,9 @@ class MainActivity : Activity() {
                 setProbeInputsEnabled(true)
                 loginValidationView.text = when (result) {
                     is ConfigProbeResult.Success ->
-                        if (result.keyFingerprint != null)
+                        if (result.keyExchanged)
+                            "${result.netName} / ${result.sid}：服务端返回了有效网关 Host；公钥 SHA-256：${result.keyFingerprint}；尚未完成 Tinc 握手或连接 VPN"
+                        else if (result.keyFingerprint != null)
                             "${result.netName} / ${result.sid}：本机密钥已准备并保存；公钥 SHA-256：${result.keyFingerprint}；尚未上传或连接 VPN"
                         else "${result.netName} / ${result.sid}：配置、节点身份和网关 RSA 公钥格式校验通过；尚未完成密钥交换或连接 VPN"
                     is ConfigProbeResult.Failure -> result.message
