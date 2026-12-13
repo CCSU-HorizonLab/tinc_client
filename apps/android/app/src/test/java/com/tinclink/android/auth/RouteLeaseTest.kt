@@ -27,10 +27,10 @@ class RouteLeaseTest {
             server.soTimeout = 5000
             val login = server.replyOnce("login", 200, "application/json", fixture("login-success"))
             val input = ValidatedLoginInput("http://127.0.0.1:${server.localPort}/", "TL-7K9M-2Q4F", "test-only")
-            val (identity, lease) = LoginApi.openLease(input, ProbeRequest(), { now }, direct)
-            assertTrue(identity is LoginResult.Success)
+            val session = ControlSession.open(input, ProbeRequest(), { now }, direct) as ControlSession.Active
+            assertNull(session.preparedNode)
+            val lease = session.lease
             assertEquals(input.accessCode, login.get(5, TimeUnit.SECONDS).getString("accessCode"))
-            requireNotNull(lease)
             now = 19_999
             assertEquals(State.ACTIVE, lease.poll())
             val reply = server.replyOnce("keepalive", 200, "application/json; charset=utf-8", fixture("keepalive-success"))

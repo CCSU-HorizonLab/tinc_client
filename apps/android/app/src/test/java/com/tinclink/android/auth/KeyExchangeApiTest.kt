@@ -16,7 +16,7 @@ class KeyExchangeApiTest {
             val received = server.replyOnce("key/upload", status, type, reply)
             val result = KeyExchangeApi.upload("http://127.0.0.1:${server.localPort}/",
                 "android_a", "fixture-token", "Subnet = 10.0.11.213/32\nPUBLIC-FIXTURE", ProbeRequest())
-            return result to received.get(5, TimeUnit.SECONDS)
+            return (result != null) to received.get(5, TimeUnit.SECONDS)
         }
     }
 

@@ -103,10 +103,15 @@ fingerprint. App uninstall/data clear removes the local identity; there is no ke
 automatic recovery. Cancellation may occur after a local key has been durably saved; the next
 attempt reuses that key. Device Keystore/storage tests must run on Android, not a host JVM.
 
-**登录并交换公钥（不启动 VPN）** uses one authenticated session to download/validate the ZIP,
+**登录、交换公钥并监测授权（不启动 VPN）** uses one authenticated session to download and validate the ZIP,
 then prepares or reuses the independent local key and uploads only the assigned `/32` Subnet
 and PKCS#1 RSA public PEM to `/api/tinc/client/key/upload` (`action=exchangeFile`). The response
-must be HTTP 200, `text/plain`, and a valid gateway Host. Tokens and responses remain in memory.
+must be HTTP 200, `text/plain`, and a valid gateway Host. The same session continues monitoring
+without another login. Time spent downloading and preparing keys counts against the login lease.
+The session retains only the profile reference, public fingerprint and parsed gateway parameters
+for node preparation. It never writes the token or downloaded ZIP to disk. Check the displayed
+gateway subnet, fingerprint and renewal counter. Stopping or leaving the page ends local monitoring.
+The separate monitor-only action does not access the key store or upload a key.
 Errors never rotate the local key. A timeout/cancellation may follow a server-side write, so retry
 uses the same key; this client does not undo a key already accepted by the server. Use a dedicated
 Android node: uploading a different device's key to an existing node may affect that device.

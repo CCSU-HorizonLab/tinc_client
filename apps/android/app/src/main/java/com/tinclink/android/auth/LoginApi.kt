@@ -17,30 +17,19 @@ sealed interface LoginResult {
 }
 
 sealed interface ConfigProbeResult {
-    data class Success(val sid: String, val netName: String, val keyFingerprint: String? = null,
-        val keyExchanged: Boolean = false) : ConfigProbeResult
+    data class Success(val sid: String, val netName: String, val keyFingerprint: String? = null) : ConfigProbeResult
     data class Failure(val message: String) : ConfigProbeResult
 }
 
 /** Only explicit lease monitoring keeps a token in memory beyond the initial operation. */
 object LoginApi {
-    private class LoginResponse(val result: LoginResult, val token: String? = null, val snapshot: RouteSnapshot? = null)
+    internal class LoginResponse(val result: LoginResult, val token: String? = null, val snapshot: RouteSnapshot? = null)
 
-    internal fun openLease(
-        input: ValidatedLoginInput, probe: ProbeRequest, clock: () -> Long,
-        executor: java.util.concurrent.Executor = java.util.concurrent.Executor { Thread(it).start() },
-    ): Pair<LoginResult, RouteLease?> {
-        val login = loginResponse(input, probe, clock)
-        val identity = login.result as? LoginResult.Success ?: return login.result to null
-        if (identity.networkId == null || identity.nodeId == null) {
-            return LoginResult.Failure("缺少稳定节点身份，无法启动授权监测") to null
-        }
-        val origin = input.serverOrigin
-        val token = requireNotNull(login.token)
-        return identity to RouteLease(requireNotNull(login.snapshot), probe, clock, executor) {
-            val reply = postJson(origin, "keepalive", configRequestBody(identity.sid, token), probe, clock)
-            parseHeartbeat(reply.status, reply.json, identity.nodeIp, reply.receivedAt)
-        }
+    internal fun heartbeat(
+        origin: String, identity: LoginResult.Success, token: String, probe: ProbeRequest, clock: () -> Long,
+    ): Heartbeat {
+        val reply = postJson(origin, "keepalive", configRequestBody(identity.sid, token), probe, clock)
+        return parseHeartbeat(reply.status, reply.json, identity.nodeIp, reply.receivedAt)
     }
 
     fun login(input: ValidatedLoginInput, request: ProbeRequest): LoginResult =
@@ -70,36 +59,13 @@ object LoginApi {
         val identity = login.result as? LoginResult.Success
             ?: return ConfigProbeResult.Failure((login.result as LoginResult.Failure).message)
         val token = login.token ?: return ConfigProbeResult.Failure("登录响应缺少有效令牌")
-        return downloadConfiguration(input, probe, identity, token)
+        return downloadConfiguration(input.serverOrigin, probe, identity, token)
     }
 
-    fun exchangeNodeKey(input: ValidatedLoginInput, probe: ProbeRequest, keys: AndroidNodeKeyStore): ConfigProbeResult {
-        val login = loginResponse(input, probe)
-        val identity = login.result as? LoginResult.Success
-            ?: return ConfigProbeResult.Failure((login.result as LoginResult.Failure).message)
-        val token = login.token ?: return ConfigProbeResult.Failure("登录响应缺少有效令牌")
-        val networkId = identity.networkId ?: return ConfigProbeResult.Failure("缺少 Network ID，已停止密钥交换")
-        val nodeId = identity.nodeId ?: return ConfigProbeResult.Failure("缺少 Node ID，已停止密钥交换")
-        val config = downloadConfiguration(input, probe, identity, token)
-        if (config is ConfigProbeResult.Failure) return config
-        return try {
-            probe.checkActive()
-            val public = keys.publicKey(input.serverOrigin, networkId, nodeId)
-            probe.checkActive()
-            val host = "Subnet = ${identity.nodeIp}/32\n\n$public"
-            if (!KeyExchangeApi.upload(input.serverOrigin, identity.sid, token, host, probe)) {
-                return ConfigProbeResult.Failure("公钥交换未确认成功；本机密钥已保留，可重试")
-            }
-            ConfigProbeResult.Success(identity.sid, identity.netName, NodeKeys.fingerprint(public), true)
-        } catch (_: Exception) {
-            ConfigProbeResult.Failure("公钥交换失败或已取消；本机密钥已保留，服务端结果可能需重试确认")
-        }
-    }
-
-    private fun downloadConfiguration(input: ValidatedLoginInput, probe: ProbeRequest,
+    internal fun downloadConfiguration(origin: String, probe: ProbeRequest,
         identity: LoginResult.Success, token: String): ConfigProbeResult {
         val connection = try {
-            URL(input.serverOrigin + "api/tinc/client/config/download")
+            URL(origin + "api/tinc/client/config/download")
                 .openConnection() as HttpURLConnection
         } catch (_: Exception) {
             return ConfigProbeResult.Failure("无法创建配置下载连接")
@@ -203,7 +169,7 @@ object LoginApi {
         }
     }
 
-    private fun loginResponse(
+    internal fun loginResponse(
         input: ValidatedLoginInput, probe: ProbeRequest, clock: () -> Long = android.os.SystemClock::elapsedRealtime,
     ): LoginResponse = try {
         val reply = postJson(input.serverOrigin, "login", requestBody(input), probe, clock)

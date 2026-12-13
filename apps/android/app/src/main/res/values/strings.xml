@@ -1,3 +1,6 @@
 <resources>
+    <string name="exchange_and_monitor">登录、交换公钥并监测授权（不启动 VPN）</string>
+    <string name="exchange_pending">正在登录、校验配置和交换公钥，完成后将继续监测授权</string>
+    <string name="exchange_status">%1$s\n已交换公钥，网关 %2$s\n本机公钥 SHA-256：%3$s</string>
     <string name="lease_status">%1$s / %2$s / %3$s · %4$s\n授权路由 %5$d 条，剩余 %6$d 秒，续租成功 %7$d 次\n仅在本页监测，未安装路由或连接 VPN</string>
 </resources>

@@ -7,6 +7,14 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.Locale
 
+/** Validated, public gateway parameters only. Never pass raw server directives to an engine. */
+internal class GatewayHost(
+    val address: String,
+    val port: Int?,
+    val subnet: String,
+    val publicKey: RSAPublicKey,
+)
+
 /** Validates downloaded input only; does not execute Tinc or configure a device. */
 object TincConfigValidator {
     fun validate(config: String, host: String, sid: String): Boolean = try {
@@ -21,7 +29,9 @@ object TincConfigValidator {
         false
     }
 
-    fun validateHost(host: String): Boolean = try {
+    fun validateHost(host: String): Boolean = parseHost(host) != null
+
+    internal fun parseHost(host: String): GatewayHost? = try {
         val begin = "-----BEGIN RSA PUBLIC KEY-----"
         val end = "-----END RSA PUBLIC KEY-----"
         require(!host.contains("PRIVATE KEY"))
@@ -56,9 +66,9 @@ object TincConfigValidator {
         val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(spki)) as RSAPublicKey
         require(key.modulus.bitLength() in 2048..8192 && key.modulus.testBit(0))
         require(key.publicExponent >= BigInteger.valueOf(3) && key.publicExponent.testBit(0))
-        true
+        GatewayHost(address, fields["port"]?.toInt(), subnet, key)
     } catch (_: Exception) {
-        false
+        null
     }
 
     private fun directives(text: String): Map<String, String> {

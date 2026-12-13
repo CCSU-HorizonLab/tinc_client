@@ -15,7 +15,7 @@ object KeyExchangeApi {
 
     internal fun upload(
         origin: String, sid: String, token: String, publicHost: String, probe: ProbeRequest,
-    ): Boolean {
+    ): GatewayHost? {
         val connection = URL(origin + "api/tinc/client/key/upload").openConnection() as HttpURLConnection
         return try {
             probe.attach(connection)
@@ -32,7 +32,7 @@ object KeyExchangeApi {
             }
             if (connection.responseCode != 200 ||
                 !connection.contentType?.substringBefore(';')?.trim().equals("text/plain", true)
-            ) return false
+            ) return null
             val bytes = connection.inputStream.use { stream ->
                 val output = ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
@@ -40,7 +40,7 @@ object KeyExchangeApi {
                     probe.checkActive()
                     val count = stream.read(buffer)
                     if (count < 0) break
-                    if (output.size() + count > 64 * 1024) return false
+                    if (output.size() + count > 64 * 1024) return null
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()
@@ -48,7 +48,7 @@ object KeyExchangeApi {
             probe.checkActive()
             val host = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(bytes)).toString()
-            TincConfigValidator.validateHost(host)
+            TincConfigValidator.parseHost(host)
         } finally {
             probe.detach(connection)
             connection.disconnect()
