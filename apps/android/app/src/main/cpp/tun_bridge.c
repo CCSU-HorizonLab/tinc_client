@@ -1,6 +1,5 @@
 #include <jni.h>
-#include <errno.h>
-#include <fcntl.h>
+#include "tun_handoff.h"
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <string.h>
@@ -13,22 +12,40 @@ static void fail(JNIEnv *env, const char *message) {
     if(exception) (*env)->ThrowNew(env, exception, message);
 }
 
+static int raw_tun(int fd) {
+    struct ifreq info;
+    memset(&info, 0, sizeof(info));
+    return ioctl(fd, TUNGETIFF, &info) == 0 &&
+        (info.ifr_flags & IFF_TUN) && (info.ifr_flags & IFF_NO_PI);
+}
+
 // Borrow the service-owned FD. Never read packets or close the original descriptor.
 JNIEXPORT void JNICALL
 Java_com_tinclink_android_vpn_NativeTunBridge_verifyTun(JNIEnv *env, jobject self, jint fd) {
     (void)self;
-    int duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    int duplicate = tl_local_copy(fd);
     if(duplicate < 0) {
-        fail(env, "Cannot duplicate TUN descriptor");
+        fail(env, "Cannot transfer TUN descriptor over a private Unix socket");
         return;
     }
-    struct ifreq info;
-    memset(&info, 0, sizeof(info));
-    int result = ioctl(duplicate, TUNGETIFF, &info);
+    int valid = raw_tun(duplicate);
     // Never retry close after EINTR: the descriptor may already have been released.
     close(duplicate);
-    if(result < 0 || !(info.ifr_flags & IFF_TUN) || !(info.ifr_flags & IFF_NO_PI)) {
+    if(!valid) {
         fail(env, "Descriptor is not an Android raw-IP TUN");
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_tinclink_android_vpn_NativeTunBridge_transferTun(
+    JNIEnv *env, jobject self, jint listener, jint fd, jint pid) {
+    (void)self;
+    if(!raw_tun(fd)) {
+        fail(env, "Refusing to hand off a non-TUN descriptor");
+        return;
+    }
+    if(tl_transfer_once(listener, fd, pid, 5000) < 0) {
+        fail(env, "TUN handoff failed, timed out or peer identity did not match");
     }
 }
 

@@ -20,8 +20,9 @@ desktop clients and does not yet contain a Tinc protocol engine.
 - Only `192.0.2.1/32` (a documentation-only address) is routed to the Phase 0 TUN.
 - The descriptor is retained by the service and closed on user stop, service teardown, or
   system revocation.
-- A repository-owned JNI bridge duplicates the TUN descriptor, checks raw-IP TUN flags,
-  and releases only the duplicate. It creates unconnected TCP/UDP test sockets, asks the
+- A repository-owned JNI bridge passes the TUN through a private in-process Unix socket
+  pair using SCM_RIGHTS, checks raw-IP flags on the received copy, and closes only that copy.
+  It creates unconnected TCP/UDP test sockets, asks the
   service to protect them, then closes them. No packet is read, written or sent by this probe.
   A bridge failure stops startup and releases the service-owned TUN.
 - The UI and notification explicitly distinguish "TUN ready" from "Tinc connected".
@@ -120,7 +121,31 @@ Native negative-path tests require an emulator or device:
 ```
 
 These tests reject invalid FDs and pipes, and check that rejecting a pipe does not close
-the borrowed descriptor. They do not automatically grant VPN consent or prove TUN/P2P traffic.
+the borrowed descriptor or invoke the engine launcher. They do not automatically grant
+VPN consent or prove TUN/P2P traffic.
+
+## Native descriptor handoff
+
+`NativeTunBridge.handoff` is a worker-thread entry point for a future bundled child process.
+It validates a duplicate of the service TUN, creates a fresh abstract Unix listener and supplies
+the launcher with a local `@name` for `Device` (with `DeviceType = fd`). The launcher must
+return a trusted live child PID without waiting for Tinc initialization. The first peer must
+match that PID and the app UID via SO_PEERCRED. The native accept wait is capped at five
+seconds. Failure closes the temporary descriptors. The launcher must serialize service teardown
+and stop and reap the child on all exit paths, including failure after delivery. A successful
+send does not confirm the receiver has started. No child is launched by this APK.
+
+Run the Linux host regression from `apps/android` with a C11 compiler and glibc:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tun_handoff.c \
+  app/src/test/cpp/tun_handoff_test.c -o /tmp/tinclink-handoff-test
+/tmp/tinclink-handoff-test
+```
+
+This uses a pipe and a child process on Linux. It exercises descriptor passing, wrong-PID
+rejection, timeout, independent ownership and descriptor counts. Android socket policy,
+the real TUN and interoperability with an actual Tinc binary still require device tests.
 
 ## Next integration boundary
 
@@ -145,6 +170,6 @@ Upstream source investigation (not a bundled engine):
   NDK r28 defaults to 16 KB ELF alignment. Native runtime behavior still needs device testing.
 
 Next gates: pin and review a Tinc engine revision and native dependencies; build the engine
-for Android; implement FD handoff and per-socket protection; integrate independent Android
+for Android; connect the launcher to FD handoff and implement per-socket protection; integrate independent Android
 identity/keys and move lease handling into the VPN service; validate handshake against an
 isolated 1.0.x gateway.
