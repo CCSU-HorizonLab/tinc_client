@@ -41,6 +41,14 @@ class VpnStatusStoreTest {
     }
 
     @Test
+    fun historyUsesTheSameSingleLineMessageAsThePublishedStatus() {
+        for (raw in listOf("启动失败\r\n[IDLE] 已停止\u0000", " \t\n", "x".repeat(200))) {
+            val status = VpnStatusStore.publish(VpnPhase.FAILED, raw)
+            assertEquals("${status.updatedAt} [FAILED] ${status.message}", VpnStatusStore.logs().last())
+        }
+    }
+
+    @Test
     fun statusMessagesRemoveControlCharactersAndStayBounded() {
         assertEquals(
             "第一行 第二行 结束",

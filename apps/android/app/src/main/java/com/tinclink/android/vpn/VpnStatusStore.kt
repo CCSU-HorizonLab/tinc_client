@@ -34,7 +34,7 @@ object VpnStatusStore {
         val next = VpnSnapshot(phase, sanitizeStatusMessage(message), tunFd)
         synchronized(lock) {
             snapshot = next
-            entries.addLast("${next.updatedAt} [$phase] $message")
+            entries.addLast("${next.updatedAt} [$phase] ${next.message}")
             while (entries.size > MAX_LOG_ENTRIES) {
                 entries.removeFirst()
             }
