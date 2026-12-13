@@ -22,9 +22,26 @@ sealed interface ConfigProbeResult {
     data class Failure(val message: String) : ConfigProbeResult
 }
 
-/** Phase 0 login probe. The returned token is validated and discarded, never persisted. */
+/** Only explicit lease monitoring keeps a token in memory beyond the initial operation. */
 object LoginApi {
-    private class LoginResponse(val result: LoginResult, val token: String?)
+    private class LoginResponse(val result: LoginResult, val token: String? = null, val snapshot: RouteSnapshot? = null)
+
+    internal fun openLease(
+        input: ValidatedLoginInput, probe: ProbeRequest, clock: () -> Long,
+        executor: java.util.concurrent.Executor = java.util.concurrent.Executor { Thread(it).start() },
+    ): Pair<LoginResult, RouteLease?> {
+        val login = loginResponse(input, probe, clock)
+        val identity = login.result as? LoginResult.Success ?: return login.result to null
+        if (identity.networkId == null || identity.nodeId == null) {
+            return LoginResult.Failure("缺少稳定节点身份，无法启动授权监测") to null
+        }
+        val origin = input.serverOrigin
+        val token = requireNotNull(login.token)
+        return identity to RouteLease(requireNotNull(login.snapshot), probe, clock, executor) {
+            val reply = postJson(origin, "keepalive", configRequestBody(identity.sid, token), probe, clock)
+            parseHeartbeat(reply.status, reply.json, identity.nodeIp, reply.receivedAt)
+        }
+    }
 
     fun login(input: ValidatedLoginInput, request: ProbeRequest): LoginResult =
         loginResponse(input, request).result
@@ -135,13 +152,13 @@ object LoginApi {
         }
     }
 
-    private fun loginResponse(input: ValidatedLoginInput, probe: ProbeRequest): LoginResponse {
-        val connection = try {
-            URL(input.serverOrigin + "api/tinc/client/login").openConnection() as HttpURLConnection
-        } catch (_: Exception) {
-            return LoginResponse(LoginResult.Failure("无法创建服务端连接"), null)
-        }
-        return try {
+    private class Reply(val status: Int, val json: JSONObject?, val receivedAt: Long)
+
+    private fun postJson(
+        origin: String, endpoint: String, body: String, probe: ProbeRequest, clock: () -> Long,
+    ): Reply {
+        val connection = URL(origin + "api/tinc/client/" + endpoint).openConnection() as HttpURLConnection
+        try {
             probe.attach(connection)
             connection.requestMethod = "POST"
             connection.connectTimeout = 5_000
@@ -150,40 +167,73 @@ object LoginApi {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             connection.setRequestProperty("Accept", "application/json")
-            val body = requestBody(input).toByteArray(Charsets.UTF_8)
             probe.checkActive()
-            connection.outputStream.use { it.write(body) }
-            if (connection.responseCode != 200) {
-                return LoginResponse(LoginResult.Failure("登录失败：HTTP ${connection.responseCode}"), null)
-            }
-            val contentType = connection.contentType?.substringBefore(';')?.trim()
-            if (!contentType.equals("application/json", ignoreCase = true)) {
-                return LoginResponse(LoginResult.Failure("登录响应不是 JSON"), null)
-            }
-            val bytes = connection.inputStream.use { stream ->
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status in setOf(401, 403, 410) ||
+                !connection.contentType?.substringBefore(';')?.trim().equals("application/json", true)
+            ) return Reply(status, null, clock())
+            val stream = if (status == 200) connection.inputStream else connection.errorStream
+            if (stream == null) return Reply(status, null, clock())
+            val bytes = stream.use {
                 val output = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
                 while (true) {
                     probe.checkActive()
-                    val count = stream.read(buffer)
+                    val count = it.read(buffer)
                     if (count < 0) break
-                    if (output.size() + count > 64 * 1024) {
-                        return LoginResponse(LoginResult.Failure("登录响应超过大小限制"), null)
-                    }
+                    if (output.size() + count > 64 * 1024) return Reply(status, null, clock())
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()
             }
-            val text = String(bytes, Charsets.UTF_8)
+            val receivedAt = clock()
             probe.checkActive()
-            val result = parseSuccess(text, input.accessCode)
-            val token = if (result is LoginResult.Success) JSONObject(text).getString("token") else null
-            LoginResponse(result, token)
-        } catch (_: Exception) {
-            LoginResponse(LoginResult.Failure("登录请求失败，请检查地址和网络"), null)
+            val json = try {
+                JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+            } catch (_: org.json.JSONException) {
+                null
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                null
+            }
+            return Reply(status, json, receivedAt)
         } finally {
             probe.detach(connection)
             connection.disconnect()
+        }
+    }
+
+    private fun loginResponse(
+        input: ValidatedLoginInput, probe: ProbeRequest, clock: () -> Long = android.os.SystemClock::elapsedRealtime,
+    ): LoginResponse = try {
+        val reply = postJson(input.serverOrigin, "login", requestBody(input), probe, clock)
+        when {
+            reply.status != 200 -> LoginResponse(LoginResult.Failure("登录失败：HTTP ${reply.status}"))
+            reply.json == null -> LoginResponse(LoginResult.Failure("登录响应不是有效 JSON 或超过大小限制"))
+            else -> parseLogin(reply.json, input.accessCode, reply.receivedAt)
+        }
+    } catch (_: Exception) {
+        LoginResponse(LoginResult.Failure("登录请求失败，请检查地址和网络"))
+    }
+
+    internal fun parseHeartbeat(status: Int, json: JSONObject?, ownIp: String, receivedAt: Long): Heartbeat {
+        when (status) {
+            401, 403 -> return Heartbeat.Unauthorized
+            410 -> return Heartbeat.Revoked
+        }
+        when (json?.opt("code")) {
+            "CLIENT_TOKEN_INVALID" -> return Heartbeat.Unauthorized
+            "CLIENT_NODE_REVOKED", "CLIENT_NODE_NOT_FOUND", "CLIENT_NETWORK_NOT_FOUND" -> return Heartbeat.Revoked
+            "CLIENT_SESSION_UNAVAILABLE", "CLIENT_KEEPALIVE_FAILED", "CLIENT_ROUTE_SNAPSHOT_UNAVAILABLE" -> return Heartbeat.Retry
+        }
+        if (status == 429 || status in 500..599) return Heartbeat.Retry
+        if (status != 200 || json == null || json.opt("status") != "success" || json.has("code")) {
+            return Heartbeat.Invalid
+        }
+        return try {
+            Heartbeat.Renewed(RouteSnapshot.parse(json, ownIp, receivedAt))
+        } catch (_: IllegalArgumentException) {
+            Heartbeat.Invalid
         }
     }
 
@@ -197,87 +247,41 @@ object LoginApi {
         .put("token", token)
         .toString()
 
-    internal fun parseSuccess(body: String, requestedCode: String): LoginResult {
-        return try {
-            val json = JSONObject(body)
-            val status = json.opt("status")
-            if (status !is Int || status <= 0) {
-                return LoginResult.Failure("服务端未确认登录成功")
-            }
-            val sid = json.requiredString("sid")
-            val netName = json.requiredString("net_name")
-            if (!validIdentifier(sid) || !validIdentifier(netName) ||
-                sid.equals("server_master", ignoreCase = true)
-            ) {
-                return LoginResult.Failure("服务端返回的节点或网络名称无效")
-            }
-            val nodeIp = json.requiredString("node_ip")
-            json.requiredString("token")
-            val returnedCode = json.opt("access_code")
-            if (returnedCode != null &&
-                (returnedCode !is String || !returnedCode.equals(requestedCode, true))
-            ) {
-                return LoginResult.Failure("服务端返回的接入码不匹配")
-            }
-            if (ipv4Octets(nodeIp) == null) {
-                return LoginResult.Failure("服务端返回的节点 IP 无效")
-            }
-            val routes = json.optJSONArray("allowed_routes")
-                ?: return LoginResult.Failure("登录响应缺少授权路由快照")
-            if (routes.length() > 1024) {
-                return LoginResult.Failure("授权路由数量超出安全上限")
-            }
-            val revision = json.requiredString("route_revision")
-            if (revision.length > 256 || revision.trim() != revision ||
-                revision.any { it.code !in 33..126 }
-            ) {
-                return LoginResult.Failure("路由版本格式无效")
-            }
-            val lease = json.opt("route_lease_seconds")
-            if (lease !is Int || lease !in 30..3600) {
-                return LoginResult.Failure("路由租约无效")
-            }
-            val uniqueRoutes = HashSet<String>()
-            for (index in 0 until routes.length()) {
-                val route = routes.opt(index) as? String
-                    ?: return LoginResult.Failure("授权路由格式无效")
-                if (!route.endsWith("/32") || route.trim() != route) {
-                    return LoginResult.Failure("授权路由仅允许 IPv4 /32")
-                }
-                val address = route.removeSuffix("/32")
-                val octets = ipv4Octets(address)
-                    ?: return LoginResult.Failure("授权路由包含无效 IP")
-                if (address == nodeIp || octets[0] == 0 || octets[0] == 127 ||
-                    octets[0] >= 224 || (octets[0] == 169 && octets[1] == 254)
-                ) {
-                    return LoginResult.Failure("授权路由包含不允许的目标")
-                }
-                uniqueRoutes.add(route)
-            }
-            fun id(key: String): Long? = when (val value = json.opt(key)) {
-                is Int -> value.toLong().takeIf { it > 0 }
-                is Long -> value.takeIf { it > 0 }
-                else -> null
-            }
-            LoginResult.Success(sid, netName, nodeIp, uniqueRoutes.size, id("network_id"), id("node_id"))
-        } catch (_: Exception) {
-            LoginResult.Failure("登录响应缺少有效节点身份")
-        }
+    internal fun parseSuccess(body: String, requestedCode: String): LoginResult = try {
+        parseLogin(JSONObject(body), requestedCode, 0).result
+    } catch (_: org.json.JSONException) {
+        LoginResult.Failure("登录响应不是有效 JSON")
     }
 
-    private fun JSONObject.requiredString(key: String): String =
-        (opt(key) as? String)?.takeIf { it.isNotBlank() }
-            ?: throw IllegalArgumentException("Missing $key")
-
-    private fun ipv4Octets(value: String): List<Int>? {
-        val parts = value.split('.')
-        if (parts.size != 4) return null
-        return parts.map { part ->
-            if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return null
-            val octet = part.toIntOrNull() ?: return null
-            if (octet !in 0..255 || octet.toString() != part) return null
-            octet
+    private fun parseLogin(json: JSONObject, requestedCode: String, receivedAt: Long): LoginResponse {
+        fun failure(message: String) = LoginResponse(LoginResult.Failure(message))
+        val status = json.opt("status")
+        if (status !is Int || status <= 0) return failure("服务端未确认登录成功")
+        val sid = json.opt("sid") as? String
+        val netName = json.opt("net_name") as? String
+        if (sid == null || netName == null || !validIdentifier(sid) || !validIdentifier(netName) ||
+            sid.equals("server_master", ignoreCase = true)
+        ) return failure("服务端返回的节点或网络名称无效")
+        val nodeIp = json.opt("node_ip") as? String
+        if (nodeIp == null || !RouteSnapshot.validAddress(nodeIp)) return failure("服务端返回的节点 IP 无效")
+        val token = json.opt("token") as? String
+        if (token.isNullOrBlank()) return failure("登录响应缺少有效令牌")
+        val returnedCode = json.opt("access_code")
+        if (returnedCode != null && (returnedCode !is String || !returnedCode.equals(requestedCode, true))) {
+            return failure("服务端返回的接入码不匹配")
         }
+        val snapshot = try {
+            RouteSnapshot.parse(json, nodeIp, receivedAt)
+        } catch (e: IllegalArgumentException) {
+            return failure(e.message ?: "授权路由无效")
+        }
+        fun id(key: String): Long? = when (val value = json.opt(key)) {
+            is Int -> value.toLong().takeIf { it > 0 }
+            is Long -> value.takeIf { it > 0 }
+            else -> null
+        }
+        val identity = LoginResult.Success(sid, netName, nodeIp, snapshot.routes.size, id("network_id"), id("node_id"))
+        return LoginResponse(identity, token, snapshot)
     }
 
     private fun validIdentifier(value: String): Boolean =

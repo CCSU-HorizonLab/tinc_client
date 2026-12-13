@@ -85,6 +85,16 @@ Do not reuse a Windows/Linux node ID, virtual IP, private key, or profile for th
 To test login separately, enter an Android-specific access code and password, press
 **测试服务端登录（不启动 VPN）**, and confirm the displayed node name and IP. This does not
 prove VPN connectivity.
+
+**登录并监测授权** starts a separate foreground-only control session. Keep the page open
+for at least 25 seconds to observe the first renewal. Check the route count, remaining lease
+and renewal counter. Heartbeats send only the node SID and token, at most once every 20 seconds
+with no overlap. The app uses elapsed time from response receipt. Transient errors never extend
+the current lease. Lost authorization, invalid snapshots, conflicting contents under the same
+revision and expiration stop monitoring. Press **停止授权监测** or leave the page to cancel.
+This stops local renewal only. It does not revoke the server token, configure the TUN, install
+routes or start Tinc. A new monitor always requires another login.
+
 The **测试配置下载（不保存或启动）** button checks ZIP paths, sizes and the supported Tinc content.
 It does not install Tinc configuration or establish a tunnel.
 Use a dedicated Android node for key preparation. Repeat preparation and verify the same public
@@ -136,4 +146,5 @@ Upstream source investigation (not a bundled engine):
 
 Next gates: pin and review a Tinc engine revision and native dependencies; build the engine
 for Android; implement FD handoff and per-socket protection; integrate independent Android
-identity/keys and lease handling; validate handshake against an isolated 1.0.x gateway.
+identity/keys and move lease handling into the VPN service; validate handshake against an
+isolated 1.0.x gateway.

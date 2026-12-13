@@ -11,6 +11,9 @@ import android.content.pm.ApplicationInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
@@ -28,6 +31,7 @@ import com.tinclink.android.auth.LoginApi
 import com.tinclink.android.auth.LoginResult
 import com.tinclink.android.auth.ConfigProbeResult
 import com.tinclink.android.auth.ProbeRequest
+import com.tinclink.android.auth.RouteLease
 import com.tinclink.android.auth.AndroidNodeKeyStore
 import com.tinclink.android.vpn.TincLinkVpnService
 import com.tinclink.android.vpn.VpnPhase
@@ -44,6 +48,10 @@ class MainActivity : Activity() {
     private var receiverRegistered = false
     private var startPendingAfterNotificationRequest = false
     private var activeProbe: ProbeRequest? = null
+    private lateinit var monitorButton: Button
+    private val leaseHandler = Handler(Looper.getMainLooper())
+    private var monitoring = false
+    private var lease: RouteLease? = null
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -65,6 +73,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        if (monitoring) endMonitoring("页面已离开，已停止本机续租；返回后需重新登录")
         val previous = activeProbe
         activeProbe = null
         previous?.cancel()
@@ -121,7 +130,7 @@ class MainActivity : Activity() {
             textSize = 24f
         })
         container.addView(TextView(this).apply {
-            text = "本版本只验证 Android VPN 授权和 TUN 生命周期，不代表 Tinc 已连接。"
+            text = "登录、路由授权与 TUN 测试相互独立。本版本尚未接入 Tinc 通信引擎。"
             textSize = 15f
         })
 
@@ -162,6 +171,14 @@ class MainActivity : Activity() {
             text = "测试服务端登录（不启动 VPN）"
             setOnClickListener { testServerLogin() }
         })
+        monitorButton = Button(this).apply {
+            text = MONITOR_LABEL
+            setOnClickListener {
+                if (monitoring) endMonitoring("已停止本机续租，不会继续发送心跳")
+                else testServerLogin(monitor = true)
+            }
+        }
+        container.addView(monitorButton)
         container.addView(Button(this).apply {
             text = "测试配置下载（不保存或启动）"
             setOnClickListener { testConfigurationDownload() }
@@ -233,7 +250,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun testServerLogin() {
+    private fun testServerLogin(monitor: Boolean = false) {
         if (activeProbe != null) return
         val validation = LoginInputValidator.validate(
             serverInput.text.toString(),
@@ -258,12 +275,27 @@ class MainActivity : Activity() {
         passwordInput.text.clear()
         val probe = ProbeRequest()
         activeProbe = probe
+        monitoring = monitor
+        if (monitor) monitorButton.text = "停止授权监测"
         setProbeInputsEnabled(false)
         loginValidationView.text = "正在验证服务端身份；此操作不会启动 VPN"
         Thread {
-            val result = LoginApi.login(input, probe)
+            val (result, session) = if (monitor) LoginApi.openLease(input, probe, SystemClock::elapsedRealtime)
+                else LoginApi.login(input, probe) to null
             runOnUiThread {
-                if (isDestroyed || activeProbe !== probe) return@runOnUiThread
+                if (isDestroyed || activeProbe !== probe) {
+                    session?.stop()
+                    return@runOnUiThread
+                }
+                if (monitor) {
+                    if (session != null && result is LoginResult.Success) {
+                        lease = session
+                        updateLease(session, result)
+                    } else {
+                        endMonitoring((result as? LoginResult.Failure)?.message ?: "无法开始授权监测")
+                    }
+                    return@runOnUiThread
+                }
                 activeProbe = null
                 setProbeInputsEnabled(true)
                 loginValidationView.text = when (result) {
@@ -273,6 +305,39 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun updateLease(session: RouteLease, identity: LoginResult.Success) {
+        if (lease !== session) return
+        val state = when (session.poll()) {
+            RouteLease.State.ACTIVE -> "授权有效"
+            RouteLease.State.WAITING -> "正在发送心跳"
+            RouteLease.State.RETRY -> "心跳暂时失败，按原租约倒计时"
+            RouteLease.State.INVALID -> return endMonitoring("心跳响应或路由版本异常，已停止续租")
+            RouteLease.State.UNAUTHORIZED -> return endMonitoring("登录已失效，请重新登录")
+            RouteLease.State.REVOKED -> return endMonitoring("节点已撤销或不存在，已停止续租")
+            RouteLease.State.EXPIRED -> return endMonitoring("路由授权已到期，请重新登录")
+            RouteLease.State.STOPPED -> return endMonitoring("本机续租已停止")
+        }
+        val remaining = session.remainingMs
+        if (remaining == 0L) return endMonitoring("路由授权已到期，请重新登录")
+        loginValidationView.text = getString(
+            R.string.lease_status, identity.netName, identity.sid, identity.nodeIp, state,
+            session.routes.size, (remaining + 999) / 1000, session.renewals,
+        )
+        leaseHandler.postDelayed({ updateLease(session, identity) }, minOf(1000L, remaining))
+    }
+
+    private fun endMonitoring(message: String) {
+        leaseHandler.removeCallbacksAndMessages(null)
+        lease?.stop()
+        lease = null
+        activeProbe?.cancel()
+        activeProbe = null
+        monitoring = false
+        monitorButton.text = MONITOR_LABEL
+        setProbeInputsEnabled(true)
+        loginValidationView.text = message
     }
 
     private fun testConfigurationDownload(prepareKey: Boolean = false, exchangeKey: Boolean = false) {
@@ -393,6 +458,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val MONITOR_LABEL = "登录并监测授权（每 20 秒续租，不启动 VPN）"
         private const val REQUEST_VPN_PERMISSION = 1001
         private const val REQUEST_NOTIFICATION_PERMISSION = 1002
     }

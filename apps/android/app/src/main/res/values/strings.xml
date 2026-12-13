@@ -1,0 +1,3 @@
+<resources>
+    <string name="lease_status">%1$s / %2$s / %3$s · %4$s\n授权路由 %5$d 条，剩余 %6$d 秒，续租成功 %7$d 次\n仅在本页监测，未安装路由或连接 VPN</string>
+</resources>

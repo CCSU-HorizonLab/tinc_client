@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinclink.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.1.7-phase0"
+        versionCode = 9
+        versionName = "0.1.8-phase0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
 
@@ -50,6 +50,9 @@ android {
     }
     sourceSets.getByName("test").resources.srcDir(
         "../../../crates/vpn-core/tests/fixtures/backend-config",
+    )
+    sourceSets.getByName("test").resources.srcDir(
+        "../../../crates/vpn-core/tests/fixtures/server-contract",
     )
 }
 
